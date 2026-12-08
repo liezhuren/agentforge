@@ -1,3 +1,11 @@
+> 经过实际项目的评估和验证后，agentforge靠子agent负责单个模块达到隔离上下文的思路得不偿失，当前多agent的优势应该只有并发加快效率。故此项目作废防止误导看到这个项目的访客，提取出来的是用于检测agent成果的MCP。保留这个仓库来纪念一下付出了蛮多心血的项目。
+>
+> liezhuren的AgentForge死于2026.12.8
+>
+> —— liezhuren
+
+---
+
 # 锚点检测 MCP · Anchor Verification MCP
 
 > 一个只回答一句话的 MCP 服务器：**这东西到底能不能跑。**
