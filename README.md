@@ -34,6 +34,44 @@ AI 写代码最贵的失败不是「写得烂」，是**它会说自己写好了
 
 ---
 
+## 先看它是不是真的能用（30 秒）
+
+仓库里带了一个 hello world 演示。它走的是**和 AI 客户端完全相同的路径**：
+起 MCP 服务器 → 握手 → 列工具 → 逐个调用 → 读回结构化结果。
+
+```bash
+npm install
+npm run demo
+```
+
+输出：
+
+```
+【1】hello —— 一个正常的 hello world
+  ✅ verify_build      期望 pass  实际 pass
+  ✅ verify_tests      期望 pass  实际 pass
+  ✅ verify_runtime    期望 pass  实际 pass
+
+【2】hello-fake —— 看起来正常，其实三个都是假的
+  ✅ verify_build      期望 fail  实际 fail
+  ✅ verify_tests      期望 fail  实际 fail
+  ✅ verify_runtime    期望 fail  实际 fail
+```
+
+`examples/hello-fake/` 是刻意构造的：它**看起来**是个正常小项目（有 tests/ 目录、
+有 typecheck 脚本、有三条 npm 脚本），但三个检查全都是假的：
+
+| 坑 | 表面现象 | 真实情况 |
+|---|---|---|
+| 类型错误 | 服务照样能跑起来，不报任何错 | `const n: number = name` 是 TS2322；类型在运行期被剥离，所以**只跑服务永远发现不了** |
+| 零测试 | `npm test` 退出码 **0** | test 脚本指向一个立刻 `exit(0)` 的空文件，一条断言都没执行 |
+| 入口不自启 | 进程退出码 **0**（0 = 成功） | 只导出了 `createApp`，顶层从不 `listen()`，从未监听任何端口 |
+
+这三个坑的共同点：**它们都表现为「成功」**。只看退出码、只看有没有报错、只看文件在不在，
+全都发现不了。这就是这个 MCP 存在的理由。
+
+---
+
 ## 安装与接入
 
 需要 **Node.js ≥ 24**（用原生类型剥离直接跑 TypeScript，不需要构建步骤）。

@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node src/server.ts",
     "test": "node test/exec.smoke.ts && node test/mcp.e2e.ts",
+    "demo": "node examples/verify-demo.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {

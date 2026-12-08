@@ -1,0 +1,15 @@
+{
+  "name": "hello-world",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "最小可验证项目：能编译、有测试、服务能起来并响应",
+  "scripts": {
+    "typecheck": "node ../_toolchain/tsc.mjs",
+    "test": "node --test",
+    "start": "node src/server.ts"
+  },
+  "agentforge": {
+    "healthUrl": "http://127.0.0.1:47821/health"
+  }
+}
