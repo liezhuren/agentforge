@@ -136,12 +136,17 @@ try {
 
   const tools = await client.listTools();
   const names = tools.tools.map((t) => t.name).sort();
-  check('暴露 3 个工具', names.length === 3, names.join(', '));
-  check(
-    '工具名符合预期',
-    ['verify_build', 'verify_runtime', 'verify_tests'].every((n) => names.includes(n)),
-    names.join(', '),
-  );
+  const EXPECTED = [
+    'verify_baseline',
+    'verify_build',
+    'verify_deps',
+    'verify_exports',
+    'verify_imports',
+    'verify_runtime',
+    'verify_tests',
+  ];
+  check(`暴露 ${EXPECTED.length} 个工具`, names.length === EXPECTED.length, names.join(', '));
+  check('工具名齐全', EXPECTED.every((n) => names.includes(n)), names.join(', '));
 
   type R = { structuredContent?: Record<string, unknown>; isError?: boolean };
   const call = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {

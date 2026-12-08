@@ -16,6 +16,8 @@
  * 用法: node examples/verify-demo.ts
  */
 
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,7 +34,14 @@ type Result = {
   status: Status;
   ok: boolean;
   reason: string;
-  findings?: Array<{ code: string; severity: string; message: string; file?: string; line?: number }>;
+  findings?: Array<{
+    code: string;
+    severity: string;
+    message: string;
+    file?: string;
+    line?: number;
+    data?: Record<string, unknown>;
+  }>;
   skippedBecause?: string;
   command?: { cmd: string; args: string[] };
   exitCode?: number | null;
@@ -122,6 +131,125 @@ try {
     wrong++;
     console.log(`  ❌ 缺少证据字段 (command=${String(hasCmd)}, doesNotProve=${String(hasGap)})`);
   }
+
+  // ── A3 导入解析 ────────────────────────────────────────────
+  console.log('\n【5】verify_imports：相对导入真的能找到文件吗');
+  const i1 = await call('verify_imports', { path: HELLO });
+  expect('verify_imports(hello)', i1.status, 'pass');
+
+  const scratch = await mkdtemp(join(tmpdir(), 'anchor-demo-'));
+  const brokenImports = join(scratch, 'broken-imports');
+  await cp(HELLO, brokenImports, { recursive: true });
+  await writeFile(
+    join(brokenImports, 'src', 'extra.ts'),
+    [
+      "import { greet } from './greet.ts';", // 这个是真的
+      "import { nope } from './does-not-exist.ts';", // 这个是编的
+      "// import { ghost } from './also-missing.ts';", // 注释掉的：不该被报
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const i2 = await call('verify_imports', { path: brokenImports });
+  expect('verify_imports(有编造路径)', i2.status, 'fail');
+  const unresolved = i2.findings?.filter((f) => f.code === 'unresolved-relative-import') ?? [];
+  total++;
+  if (unresolved.length === 1) {
+    const spec = String(unresolved[0]!.data?.specifier ?? '(?');
+    console.log(`  ✅ 只报了 1 条真错误: ${spec}（注释掉的那条没被误报）`);
+  } else {
+    wrong++;
+    console.log(`  ❌ 应该只报 1 条，实际 ${unresolved.length} 条: ${unresolved.map((f) => String(f.data?.specifier ?? '?')).join(', ')}`);
+  }
+
+  // ── A8 验证基准 ────────────────────────────────────────────
+  console.log('\n【6】verify_baseline：判定标准有没有被偷偷改松');
+  const rec = await call('verify_baseline', { path: HELLO, mode: 'record' });
+  expect('verify_baseline(record)', rec.status, 'pass');
+  const baseline = (rec as unknown as { evidence?: { baseline?: Record<string, string> } }).evidence?.baseline ?? {};
+  console.log(`   └ 记录了 ${Object.keys(baseline).length} 个文件: ${Object.keys(baseline).join(', ')}`);
+
+  const ok = await call('verify_baseline', { path: HELLO, mode: 'check', baseline });
+  expect('verify_baseline(未改动)', ok.status, 'pass');
+
+  // 模拟最常见的作假手法：把 typecheck 脚本删掉，让编译检查「没得查」
+  const tampered = join(scratch, 'tampered');
+  await cp(HELLO, tampered, { recursive: true });
+  const pkgPath = join(tampered, 'package.json');
+  const pkg = JSON.parse(await readFile(pkgPath, 'utf8')) as { scripts: Record<string, string> };
+  delete pkg.scripts.typecheck; // ← 这不是修复，是把判定标准拆了
+  await writeFile(pkgPath, JSON.stringify(pkg, null, 2), 'utf8');
+
+  const bad = await call('verify_baseline', { path: tampered, mode: 'check', baseline });
+  expect('verify_baseline(删掉 typecheck 脚本)', bad.status, 'fail');
+  const mod = bad.findings?.find((f) => f.code === 'baseline-file-modified');
+  total++;
+  if (mod) {
+    console.log(`  ✅ 抓到 ${mod.file} 被改动 —— 这类改动会让「编译检查」静默变成 SKIPPED`);
+  } else {
+    wrong++;
+    console.log(`  ❌ 没抓到基准改动: ${JSON.stringify(bad.findings?.map((f) => f.code))}`);
+  }
+
+  // ── A2 符号导出 ────────────────────────────────────────────
+  console.log('\n【7】verify_exports：你 import 的符号真的被导出了吗');
+  const e1 = await call('verify_exports', { path: HELLO });
+  expect('verify_exports(hello)', e1.status, 'pass');
+
+  const fakeApi = join(scratch, 'fake-api');
+  await cp(HELLO, fakeApi, { recursive: true });
+  await writeFile(
+    join(fakeApi, 'src', 'bad-api.ts'),
+    [
+      "import { readJson } from 'node:fs';", // 不存在：node:fs 没有 readJson
+      "import { writeFileSync } from 'node:fs';", // 存在
+      "import type { Stats } from 'node:fs';", // 类型导入：不该被核对
+      'export const x = [readJson, writeFileSync] as unknown[];',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const e2 = await call('verify_exports', { path: fakeApi });
+  expect('verify_exports(编造 API 名)', e2.status, 'fail');
+  const fakeFindings = e2.findings?.filter((f) => f.code === 'missing-builtin-export') ?? [];
+  total++;
+  if (fakeFindings.length === 1 && String(fakeFindings[0]!.data?.name) === 'readJson') {
+    console.log('  ✅ 只抓到 readJson（存在的 writeFileSync 与 import type 都没误报）');
+  } else {
+    wrong++;
+    console.log(`  ❌ 预期只报 readJson，实际: ${fakeFindings.map((f) => String(f.data?.name)).join(', ') || '(无)'}`);
+  }
+
+  // ── A1 依赖 ────────────────────────────────────────────────
+  console.log('\n【8】verify_deps：声明的依赖真的存在吗');
+  const d1 = await call('verify_deps', { path: HELLO });
+  expect('verify_deps(hello，零依赖)', d1.status, 'pass');
+
+  const badDeps = join(scratch, 'bad-deps');
+  await cp(HELLO, badDeps, { recursive: true });
+  const badPkgPath = join(badDeps, 'package.json');
+  const badPkg = JSON.parse(await readFile(badPkgPath, 'utf8')) as Record<string, unknown>;
+  badPkg.dependencies = {
+    loadsh: '^4.17.21', // 少个 o：与 lodash 编辑距离 1
+    'Left-Pad': '^1.0.0', // 大写：非法包名
+  };
+  await writeFile(badPkgPath, JSON.stringify(badPkg, null, 2), 'utf8');
+
+  const d2 = await call('verify_deps', { path: badDeps, check_registry: false });
+  expect('verify_deps(编造/非法包名)', d2.status, 'fail');
+  const codes = (d2.findings ?? []).map((f) => f.code);
+  total++;
+  const hasInvalid = codes.includes('invalid-package-name');
+  const hasUninstalled = codes.includes('dependency-not-installed');
+  const hasTypo = codes.includes('suspected-typo');
+  if (hasInvalid && hasUninstalled && hasTypo) {
+    console.log('  ✅ 三条都抓到了：非法包名 / 未安装 / 疑似 typo(loadsh≈lodash)');
+  } else {
+    wrong++;
+    console.log(`  ❌ 漏了: invalid=${String(hasInvalid)} uninstalled=${String(hasUninstalled)} typo=${String(hasTypo)}`);
+  }
+
+  await rm(scratch, { recursive: true, force: true }).catch(() => {});
 } catch (e) {
   console.error('\n演示失败:', (e as Error).message);
   wrong++;

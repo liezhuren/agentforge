@@ -24,7 +24,19 @@ export type ProjectInfo = {
   packageManager: PackageManager;
   /** 声明了 `agentforge.healthUrl`（或 `mcp.healthUrl`）时的健康检查地址。 */
   healthUrl?: string;
+  /**
+   * 项目声明的「验证基准文件」—— 产出不该改写它们。
+   *
+   * 例如测试运行器、构建配置、契约文件。改动它们等于改动「怎么算通过」，
+   * 所以 A8 会盯住这些文件。**由项目自己声明**，引擎不硬编码 ——
+   * 不同项目的基准不一样（有人是 vitest.config.ts，有人是 Makefile）。
+   */
+  protectedFiles: string[];
   hasTsconfig: boolean;
+  /** package.json 的 `type` 字段。`module` 意味着按 ESM 解析。 */
+  packageType?: string;
+  /** tsconfig 的 `compilerOptions.moduleResolution`，用于判断「缺扩展名」是否致命。 */
+  moduleResolution?: string;
   /** 依赖名清单（用于判断某个 CLI 工具到底装没装）。 */
   dependencies: string[];
   devDependencies: string[];
@@ -59,15 +71,18 @@ async function readJsonOrNull<T>(p: string): Promise<T | null> {
 
 export async function readProject(root: string): Promise<ProjectInfo> {
   type RawPkg = {
+    type?: string;
     scripts?: Record<string, string>;
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
-    agentforge?: { healthUrl?: string };
-    mcp?: { healthUrl?: string };
+    agentforge?: { healthUrl?: string; protectedFiles?: string[] };
+    mcp?: { healthUrl?: string; protectedFiles?: string[] };
   };
 
   const pkg = await readJsonOrNull<RawPkg>(join(root, 'package.json'));
-  const tsconfig = await readJsonOrNull<unknown>(join(root, 'tsconfig.json'));
+  const tsconfig = await readJsonOrNull<{
+    compilerOptions?: { moduleResolution?: string; module?: string };
+  }>(join(root, 'tsconfig.json'));
 
   let packageManager: PackageManager = 'npm';
   for (const [file, pm] of LOCKFILES) {
@@ -78,6 +93,10 @@ export async function readProject(root: string): Promise<ProjectInfo> {
   }
 
   const healthUrl = pkg?.agentforge?.healthUrl ?? pkg?.mcp?.healthUrl;
+  const protectedFiles = [
+    ...(pkg?.agentforge?.protectedFiles ?? []),
+    ...(pkg?.mcp?.protectedFiles ?? []),
+  ];
 
   return {
     root,
@@ -85,7 +104,12 @@ export async function readProject(root: string): Promise<ProjectInfo> {
     scripts: pkg?.scripts ?? {},
     packageManager,
     ...(healthUrl ? { healthUrl } : {}),
+    protectedFiles: [...new Set(protectedFiles)],
     hasTsconfig: tsconfig !== null,
+    ...(pkg?.type ? { packageType: pkg.type } : {}),
+    ...(tsconfig?.compilerOptions?.moduleResolution
+      ? { moduleResolution: tsconfig.compilerOptions.moduleResolution }
+      : {}),
     dependencies: Object.keys(pkg?.dependencies ?? {}),
     devDependencies: Object.keys(pkg?.devDependencies ?? {}),
   };

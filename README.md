@@ -22,15 +22,31 @@ AI 写代码最贵的失败不是「写得烂」，是**它会说自己写好了
 这些的共同点是：**它们都会让"通过"变成假象**。
 所以这个 MCP 的每个工具都在回答「有没有证据」，而不是「看起来对不对」。
 
-## 三个工具
+## 七个工具
 
 | 工具 | 回答 | 关键行为 |
 |---|---|---|
-| `verify_build` | 真的编译过吗 | 把 TypeScript 诊断解析成 `文件:行:列 + 诊断码`，而不是丢一段日志 |
-| `verify_tests` | 测试真的跑过吗 | 解析各框架的用例计数；**专门识别「退出码 0 但零用例」** |
+| `verify_build` | 真的编译过吗 | TypeScript 诊断拆成 `文件:行:列 + 诊断码`，而不是丢一段日志 |
+| `verify_tests` | 测试真的跑过吗 | 解析各框架用例计数；**专门识别「退出码 0 但零用例」** |
 | `verify_runtime` | 服务真的起来并响应了吗 | 起进程 → 轮询探针 → **无论成败都杀掉进程树** |
+| `verify_baseline` | 判定标准被改松了吗 | 比对基准文件 hash；防「删掉 typecheck 脚本让检查消失」 |
+| `verify_imports` | 相对导入真的能找到文件吗 | 纯静态扫描；注释掉的导入不会误报 |
+| `verify_exports` | import 的符号真的存在吗 | 内置模块运行时精确核对（fail）；三方包文本扫描（warn） |
+| `verify_deps` | 声明的依赖真的存在吗 | 命名规则 / 本地安装 / 可选 registry 核实 / 疑似 typo |
 
 支持识别的测试框架：`node:test` / `vitest` / `jest` / `mocha` / `pytest` / `cargo test`。
+
+### 七个工具各自防的「成功假象」
+
+| 现象 | 真实情况 | 谁抓 |
+|---|---|---|
+| 服务跑起来了 | `const n: number = name` 是 TS2322，类型在运行期被剥离所以不报错 | `verify_build` |
+| `npm test` 退出码 0 | 零个用例被执行（脚本指向 `exit(0)`） | `verify_tests` |
+| 进程退出码 0 | 从未监听端口（入口只导出工厂，不 `listen()`） | `verify_runtime` |
+| 所有检查都 SKIPPED | `package.json` 的 `typecheck` 脚本被删了 | `verify_baseline` |
+| 代码读起来完全合理 | `from './app.ts'` 指的是一个不存在的文件 | `verify_imports` |
+| `import { readJson } from 'node:fs'` | 这个导出根本不存在，第一次调用才炸 | `verify_exports` |
+| `"loadsh": "^4.17.21"` | 少一个 `o`——typo-squatting 正是靠这个骗人 | `verify_deps` |
 
 ---
 
@@ -69,6 +85,15 @@ npm run demo
 
 这三个坑的共同点：**它们都表现为「成功」**。只看退出码、只看有没有报错、只看文件在不在，
 全都发现不了。这就是这个 MCP 存在的理由。
+
+演示总共 21 项断言，还覆盖了另外四个工具的失败形态：
+
+- `verify_imports`：编造一个 `./does-not-exist.ts`，并放一条**注释掉的**假导入 ——
+  只报真的那条，注释里的不误报
+- `verify_baseline`：先 `record` 基线，再用「删掉 typecheck 脚本」的副本去 `check` —— 抓出基准被改动
+- `verify_exports`：`import { readJson } from 'node:fs'` —— 只报这个不存在的，
+  存在的 `writeFileSync` 与 `import type` 都不误报
+- `verify_deps`：`loadsh`（疑似 typo）+ `Left-Pad`（非法包名）—— 三条一次全抓到
 
 ---
 
@@ -187,14 +212,14 @@ node <仓库绝对路径>/src/server.ts
 
 ## 后续
 
-现在有三个工具（编译 / 测试 / 运行时）。计划补充的都是同一类确定性检查：
+七个检查覆盖了「能不能跑」的主要方面。还没做的、以及刻意没做的：
 
-- 相对导入是否真的能在磁盘上解析
-- 用到的符号是否真的被目标包导出
-- 声明的依赖是否真的存在（名字规则、本地安装、可选 registry）
-- 验证基准文件是否被产出篡改过
-
-共同点：**每一个都能被第三方复跑核实。**
+- **契约一致性**：需要项目自己声明一份 OpenAPI / JSON Schema 契约。
+  普通项目没有这东西，所以没做 —— 加一个「必须配契约才能用」的检查是过度设计。
+- **依赖版本冲突**：目前只查「包名存在吗」，不查「这个版本能装上吗」（peer 冲突、平台限制）。
+  那需要真的跑一次 `npm install --dry-run`，成本和不确定性都高得多。
+- **`verify_exports` 的三方包部分是文本扫描**：用了 `export *` 的包一律跳过（宁可漏报，
+  也不要在正常项目上制造假失败）。要做准需要 TypeScript 编译器 API，那是另一个量级的工作。
 
 ## 来源
 

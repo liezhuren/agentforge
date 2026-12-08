@@ -22,6 +22,10 @@ import { z } from 'zod';
 import { verifyBuild } from './anchors/a4-build.ts';
 import { verifyTests } from './anchors/a5-tests.ts';
 import { verifyRuntime } from './anchors/a6-runtime.ts';
+import { verifyBaseline } from './anchors/a8-baseline.ts';
+import { verifyImports } from './anchors/a3-imports.ts';
+import { verifyExports } from './anchors/a2-exports.ts';
+import { verifyDeps } from './anchors/a1-deps.ts';
 import type { CheckResult } from './core/result.ts';
 
 const VERSION = '0.1.0';
@@ -208,6 +212,144 @@ server.registerTool(
         ...(health_url ? { healthUrl: health_url } : {}),
         ...(ready_timeout_ms ? { readyTimeoutMs: ready_timeout_ms } : {}),
         ...(assume_already_running === true ? { assumeAlreadyRunning: true } : {}),
+      });
+      return toToolResult(r);
+    } catch (e) {
+      return toToolError(e);
+    }
+  },
+);
+
+// ── A8 基准 ─────────────────────────────────────────────────
+server.registerTool(
+  'verify_baseline',
+  {
+    title: '验证基准被改动过吗',
+    description:
+      '比对「验证基准文件」的 hash（默认 package.json / tsconfig.json + 项目声明的 protectedFiles）。' +
+      '防的是「为了让检查通过而去改判断标准」：删掉 typecheck 脚本、把测试目录排除出编译、放宽 tsconfig。' +
+      '两步用法：先用 mode=record 拿到基线并存下来，改动之后用 mode=check 传回来比对。' +
+      '没有传 baseline 时返回 skipped —— 刻意不自动记录基线，否则它就无法发现「标准被改松」。',
+    inputSchema: {
+      path: z.string().describe('项目根目录'),
+      mode: z
+        .enum(['record', 'check'])
+        .optional()
+        .describe('record = 只报告当前 hash；check = 与 baseline 比对。默认 check'),
+      baseline: z
+        .union([z.record(z.string(), z.string()), z.string()])
+        .optional()
+        .describe('基线：{相对路径: sha256}，也接受上次 record 结果里的 JSON 字符串'),
+      files: z.array(z.string()).optional().describe('覆盖要保护的文件清单（相对路径）'),
+    },
+  },
+  async ({ path, mode, baseline, files }) => {
+    try {
+      const root = await requireDir(path);
+      const r = await verifyBaseline({
+        root,
+        ...(mode ? { mode } : {}),
+        ...(baseline !== undefined ? { baseline } : {}),
+        ...(files ? { files } : {}),
+      });
+      return toToolResult(r);
+    } catch (e) {
+      return toToolError(e);
+    }
+  },
+);
+
+// ── A3 导入解析 ──────────────────────────────────────────────
+server.registerTool(
+  'verify_imports',
+  {
+    title: '相对导入真的能解析吗',
+    description:
+      '静态扫描所有相对导入（./ ../），检查目标文件在磁盘上是否真的存在。不需要装依赖、不需要编译。' +
+      '专门抓「编造模块路径」这类错误 —— 它读起来完全合理，但如果项目没配类型检查就会一路进到运行期。' +
+      '「缺扩展名」按项目解析方式判定：ESM + NodeNext 下会在运行期报错所以算 fail，bundler/CJS 下只算 warn。',
+    inputSchema: {
+      path: z.string().describe('项目根目录'),
+      include: z
+        .array(z.string())
+        .optional()
+        .describe('只检查这些子目录（相对路径），例如 ["src"]。不传则全项目扫描'),
+      max_files: z.number().int().positive().optional().describe('最多扫描多少文件，默认 5000'),
+    },
+  },
+  async ({ path, include, max_files }) => {
+    try {
+      const root = await requireDir(path);
+      const r = await verifyImports({
+        root,
+        ...(include ? { include } : {}),
+        ...(max_files ? { maxFiles: max_files } : {}),
+      });
+      return toToolResult(r);
+    } catch (e) {
+      return toToolError(e);
+    }
+  },
+);
+
+// ── A2 符号导出 ──────────────────────────────────────────────
+server.registerTool(
+  'verify_exports',
+  {
+    title: '导入的符号真的被导出了吗',
+    description:
+      '核对代码里 import 的具名符号在目标模块里是否真的存在。' +
+      'node: 内置模块走**运行时动态核对**（结论确定，报 fail）；' +
+      '本地已装的三方包走文本扫描（只报 warn，因为可能漏掉 re-export）。' +
+      '专门抓 `import { readJson } from "node:fs"` 这类"读起来很合理但根本不存在"的 API。',
+    inputSchema: {
+      path: z.string().describe('项目根目录'),
+      include: z.array(z.string()).optional().describe('只检查这些子目录（相对路径）'),
+      max_files: z.number().int().positive().optional().describe('最多扫描多少文件，默认 5000'),
+    },
+  },
+  async ({ path, include, max_files }) => {
+    try {
+      const root = await requireDir(path);
+      const r = await verifyExports({
+        root,
+        ...(include ? { include } : {}),
+        ...(max_files ? { maxFiles: max_files } : {}),
+      });
+      return toToolResult(r);
+    } catch (e) {
+      return toToolError(e);
+    }
+  },
+);
+
+// ── A1 依赖 ─────────────────────────────────────────────────
+server.registerTool(
+  'verify_deps',
+  {
+    title: '声明的依赖真的存在吗',
+    description:
+      '检查 package.json 里声明的依赖：包名是否符合 npm 命名规则、是否已装进 node_modules、' +
+      '以及（可选）是否真的存在于 registry。会提示与常见包名只差一两个字符的疑似 typo。' +
+      'registry 核实默认关闭，保证离线可用 —— 「无网」不会被报成「依赖不存在」。',
+    inputSchema: {
+      path: z.string().describe('项目根目录'),
+      check_registry: z
+        .boolean()
+        .optional()
+        .describe('是否向 registry 核实包存在性，默认 false（离线可用）'),
+      registry: z.string().optional().describe('registry 地址，默认 https://registry.npmjs.org'),
+      request_timeout_ms: z.number().int().positive().optional().describe('单个请求超时，默认 8000'),
+    },
+  },
+  async ({ path, check_registry, registry, request_timeout_ms }) => {
+    try {
+      const root = await requireDir(path);
+      const r = await verifyDeps({
+        root,
+        ...(check_registry === true ? { checkRegistry: true } : {}),
+        ...(registry ? { registry } : {}),
+        ...(request_timeout_ms ? { requestTimeoutMs: request_timeout_ms } : {}),
       });
       return toToolResult(r);
     } catch (e) {
