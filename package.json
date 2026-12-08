@@ -1,0 +1,22 @@
+{
+  "name": "agentforge-anchor-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "确定性工程事实核查 MCP —— 真的编译过、真的跑过测试、真的起过服务、真的没被篡改",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node test/exec.smoke.ts && node test/mcp.e2e.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0"
+  }
+}
