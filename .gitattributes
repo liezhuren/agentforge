@@ -1,0 +1,9 @@
+# 仓库内统一 LF。Windows 上工作区也会是 LF —— 这样 diff 永远只反映真实改动。
+# （踩过的坑：用 PowerShell 的 Set-Content 改 UTF-8 源码会把整个文件变成 CRLF，
+#   于是 60 行的改动变成 3600 行的 diff，没人看得出真正改了哪几行。）
+* text=auto eol=lf
+
+# 这几类必须保持 CRLF，否则在 Windows 上双击跑不起来。
+*.cmd  text eol=crlf
+*.bat  text eol=crlf
+*.ps1  text eol=crlf
